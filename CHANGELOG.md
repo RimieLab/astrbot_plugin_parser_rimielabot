@@ -1,5 +1,10 @@
 # 更新日志
 
+## v1.6.3-beta23
+
+- 修复 Telegram 发送时报 `name 'event' is not defined`：
+  `_build_segments` 缺少 `event` 参数，导致平台体积检查取不到平台信息
+
 ## v1.6.3-beta22
 
 - 新增 Telegram 平台支持：

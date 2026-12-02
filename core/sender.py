@@ -236,6 +236,7 @@ class MessageSender:
 
     async def _build_segments(
         self,
+        event: AstrMessageEvent,
         result: ParseResult,
         plan: dict,
     ) -> list[BaseMessageComponent]:
@@ -524,7 +525,7 @@ class MessageSender:
         )
         card_sent = await self._send_preview_card(event, result, plan)
 
-        raw_segs = await self._build_segments(result, plan)
+        raw_segs = await self._build_segments(event, result, plan)
         # 兜底：转换失败时可能混入 Video，绝不能塞进伪造合并转发
         if any(isinstance(seg, Video) for seg in raw_segs):
             plan["force_merge"] = False
