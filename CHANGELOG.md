@@ -1,5 +1,10 @@
 # 更新日志
 
+## v1.6.3-beta24
+
+- 修复预览卡片发送成功、视频发送失败时仍被标记为“已发送”的问题
+- 管理员兜底失败日志补充异常类型，便于定位 WebSocket 超时
+
 ## v1.6.3-beta23
 
 - 修复 Telegram 发送时报 `name 'event' is not defined`：

@@ -551,7 +551,8 @@ class MessageSender:
             if await self._fallback_to_admin(event, raw_segs):
                 return True
             self._log_send_error(e, segs)
-            return card_sent
+            # 卡片发出去不等于资源发出去；媒体失败必须让上层标记失败
+            return False
 
     @staticmethod
     def _should_split_video(segs: list[BaseMessageComponent]) -> bool:
@@ -572,6 +573,7 @@ class MessageSender:
 
         logger.info(f"[发送] 分批发送: {len(batches)} 条")
         sent = card_sent
+        media_failed = False
         for index, batch in enumerate(batches):
             try:
                 logger.info(
@@ -588,7 +590,8 @@ class MessageSender:
                     sent = True
                     continue
                 self._log_send_error(e, batch)
-        return sent
+                media_failed = True
+        return sent and not media_failed
 
     @classmethod
     async def _segments_to_onebot_path(
@@ -703,7 +706,9 @@ class MessageSender:
             )
             return True
         except Exception as e:
-            logger.warning(f"[兜底] 私发管理员失败: {e}")
+            logger.warning(
+                f"[兜底] 私发管理员失败: {type(e).__name__}: {e!r}"
+            )
             return False
 
     async def _fallback_to_admin(
