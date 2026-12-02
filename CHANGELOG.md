@@ -1,5 +1,15 @@
 # 更新日志
 
+## v1.6.3-beta22
+
+- 新增 Telegram 平台支持：
+  - 消息监听、URL 解析、媒体发送复用 AstrBot 通用接口，无需额外配置
+  - @Bot 检测改为平台无关，Telegram 群可通过 @Bot 触发强制解析
+  - 解析成功后给原消息加 👌 反应（QQ 仍为贴 /hd 表情）
+- Telegram 单文件上限 50MB：超过上限的媒体在压缩后仍超限时跳过并提示
+- Telegram 不支持合并转发，媒体数量达到转发阈值时改为逐条发送，避免丢消息
+- 移除对 `aiocqhttp` 模块的硬依赖，纯 Telegram 部署也能正常加载插件
+
 ## v1.6.3-beta21
 
 - `noplaylist` 改为按需开启：只有链接确实带 `list=` / `start_radio=` 时才关闭列表，

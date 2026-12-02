@@ -13,9 +13,15 @@ from astrbot.core.message.components import (
     Video,
 )
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
-from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import (
-    AiocqhttpMessageEvent,
-)
+
+try:  # 纯 Telegram 部署时可能没有 aiocqhttp 模块
+    from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import (
+        AiocqhttpMessageEvent,
+    )
+except Exception:  # noqa: BLE001
+
+    class AiocqhttpMessageEvent:  # type: ignore[no-redef]
+        """占位类型：isinstance 判断永远为 False"""
 
 from .config import PluginConfig
 from .data import (
@@ -37,6 +43,7 @@ from .exception import (
     SizeLimitException,
     ZeroSizeException,
 )
+from .platform_adapter import media_size_limit_mb, supports_merged_forward
 from .render import Renderer
 from .utils import (
     compress_video,
@@ -308,6 +315,8 @@ class MessageSender:
                     path = await transcode_video_audio_to_lc(path)
                     path = await self._maybe_compress_video(path)
                     await self._log_video_info(path)
+                    if not self._platform_limit_ok(event, path, segs):
+                        continue
                     segs.append(self._video_from_path(path))
                 case DynamicContent() as dynamic:
                     gif_path = dynamic.gif_path
@@ -318,19 +327,53 @@ class MessageSender:
                         logger.warning(
                             f"[动图] GIF 转换失败，改为按视频发送: {path.name}"
                         )
+                        if not self._platform_limit_ok(event, path, segs):
+                            continue
                         segs.append(self._video_from_path(path))
-                        continue
-                    segs.append(self._image_from_path(gif_path))
+                    else:
+                        if not self._platform_limit_ok(event, gif_path, segs):
+                            continue
+                        segs.append(self._image_from_path(gif_path))
                 case AudioContent():
+                    if not self._platform_limit_ok(event, path, segs):
+                        continue
                     segs.append(
                         File(name=path.name, file=self._to_file_uri(path))
                         if self.cfg.audio_to_file
                         else self._record_from_path(path)
                     )
                 case FileContent():
+                    if not self._platform_limit_ok(event, path, segs):
+                        continue
                     segs.append(File(name=path.name, file=self._to_file_uri(path)))
 
         return segs
+
+    def _platform_limit_ok(
+        self, event: AstrMessageEvent, path: Path, segs: list
+    ) -> bool:
+        """检查媒体是否超过当前平台的上传上限（如 Telegram 的 50MB）。
+
+        压缩之后才调用，避免把本来能压到限制内的视频直接跳过。
+        """
+        limit_mb = media_size_limit_mb(event)
+        if limit_mb is None or not path.exists():
+            return True
+        size_mb = path.stat().st_size / 1024 / 1024
+        if size_mb <= limit_mb:
+            return True
+        logger.warning(
+            f"[发送] {path.name} 体积 {size_mb:.1f}MB 超过当前平台 "
+            f"{limit_mb}MB 上限，跳过发送"
+        )
+        if self.cfg.show_download_fail_tip:
+            segs.append(
+                Plain(
+                    f"此项媒体体积 {size_mb:.1f}MB，超过当前平台 "
+                    f"{limit_mb}MB 上限，已跳过"
+                )
+            )
+        return False
 
     async def _maybe_compress_video(self, path: Path) -> Path:
         """超过阈值的视频按配置压缩，优先降码率。"""
@@ -467,6 +510,12 @@ class MessageSender:
             force_merge_override=group.force_merge,
             render_card_override=group.render_card,
         )
+
+        # 不支持合并转发的平台（如 Telegram）逐条发送，否则 Node/Nodes 会被忽略
+        if plan["force_merge"] and not supports_merged_forward(event):
+            logger.info("[发送] 当前平台不支持合并转发，改为逐条发送")
+            plan["force_merge"] = False
+            plan["preview_card"] = plan["render_card"]
 
         logger.info(
             f"[发送] 计划: 轻媒体={len(plan['light'])}, "

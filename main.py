@@ -8,12 +8,9 @@ from astrbot.api import logger
 from astrbot.api.event import filter
 from astrbot.api.star import Context, Star
 from astrbot.core import AstrBotConfig
-from astrbot.core.message.components import At, Image, Json, Plain, Reply
+from astrbot.core.message.components import Image, Json, Plain, Reply
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.platform.message_type import MessageType
-from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import (
-    AiocqhttpMessageEvent,
-)
 
 from .core.arbiter import ArbiterContext, EmojiLikeArbiter
 from .core.clean import CacheCleaner
@@ -21,6 +18,14 @@ from .core.config import PluginConfig
 from .core.debounce import Debouncer
 from .core.download import Downloader
 from .core.exception import ParseException, TipException
+from .core.platform_adapter import (
+    is_onebot,
+    is_self_mentioned,
+    is_telegram,
+    mentions_other_bot,
+    react_success,
+    strip_self_mention,
+)
 from .core.parsers import BaseParser, BilibiliParser
 from .core.render import Renderer
 from .core.sender import MessageSender
@@ -153,29 +158,24 @@ class ParserPlugin(Star):
         seg1 = chain[0]
         text = event.message_str
 
-        # 指定机制：专门@其他bot的消息不解析
-        self_id = event.get_self_id()
-        mentioned_ids: set[str] = set()
-        for seg in chain:
-            if isinstance(seg, At):
-                mentioned_ids.add(str(seg.qq))
-            elif isinstance(seg, Plain):
-                mentioned_ids.update(re.findall(r"<@!?([^>\s]+)>", seg.text))
+        # 指定机制：专门@其他bot的消息不解析（平台差异由适配层处理）
+        mentioned_self = is_self_mentioned(event, chain)
+        if mentioned_self and is_telegram(event):
+            # Telegram 群可设置“命令需 @bot”，文本里会残留 @username，需剔除后再匹配链接
+            stripped = strip_self_mention(event, text)
+            if stripped and stripped != text:
+                text = stripped
         if (
             self.cfg.require_at_in_group
-            and not isinstance(event, AiocqhttpMessageEvent)
+            and not is_onebot(event)
             and event.get_message_type() == MessageType.GROUP_MESSAGE
-            and self_id not in mentioned_ids
+            and not mentioned_self
         ):
             return
-        if (
-            mentioned_ids
-            and self_id not in mentioned_ids
-            and "qq_official" not in mentioned_ids
-        ):
+        if mentions_other_bot(event, chain) and not mentioned_self:
             return
         # @Bot + 链接：显式要求解析，忽略音视频时长上限
-        force_parse = self_id in mentioned_ids or "qq_official" in mentioned_ids
+        force_parse = mentioned_self
 
         # 卡片解析：扫描整条消息链，兼容 @ + JSON 卡片等组合消息。
         for seg in chain:
@@ -217,8 +217,8 @@ class ParserPlugin(Star):
             return
         logger.debug(f"匹配结果: {keyword}, {searched}")
 
-        # 仲裁机制
-        if isinstance(event, AiocqhttpMessageEvent) and not event.is_private_chat():
+        # 仲裁机制（EmojiLikeArbiter 是 OneBot 协议实现，其他平台跳过）
+        if is_onebot(event) and not event.is_private_chat():
             raw = event.message_obj.raw_message
             if not isinstance(raw, dict):
                 logger.warning(f"Unexpected raw_message type: {type(raw)}")
@@ -280,8 +280,15 @@ class ParserPlugin(Star):
             logger.warning(f"[发送失败] {link}")
 
     async def _react_success(self, event: AstrMessageEvent) -> None:
-        """解析并发送成功后，在原消息上回应 /hd（OK）表情。"""
-        if not isinstance(event, AiocqhttpMessageEvent) or event.is_private_chat():
+        """解析并发送成功后，在原消息上回应成功标记。
+
+        - QQ：贴 /hd（OK）表情
+        - Telegram：给原消息加 👌 反应
+        """
+        if not is_onebot(event):
+            await react_success(event)
+            return
+        if event.is_private_chat():
             return
         raw = event.message_obj.raw_message
         if not isinstance(raw, dict):
