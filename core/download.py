@@ -111,18 +111,32 @@ class Downloader:
         self.default_headers: dict[str, str] = COMMON_HEADER.copy()
         # 视频信息缓存
         self.info_cache: LimitedSizeDict[str, VideoInfo] = LimitedSizeDict()
-        # 用于流式下载的客户端
-        self.client = ClientSession(
-            timeout=ClientTimeout(
-                total=self.cfg.download_timeout,
-                # CDN 偶发只发响应头不出数据，30 秒无数据就重试
-                sock_read=30,
+        # 用于流式下载的客户端（惰性创建，见 client 属性）
+        self._client: ClientSession | None = None
+
+    @property
+    def client(self) -> ClientSession:
+        """惰性创建流式下载会话。
+
+        aiohttp 的 ClientSession 一旦 close 就无法复用，而插件重载（terminate
+        → initialize）时旧任务可能仍持有引用；这里按需重建，避免
+        “Session is closed” 把整个解析流程打断。
+        """
+        if self._client is None or self._client.closed:
+            self._client = ClientSession(
+                timeout=ClientTimeout(
+                    total=self.cfg.download_timeout,
+                    # CDN 偶发只发响应头不出数据，30 秒无数据就重试
+                    sock_read=30,
+                )
             )
-        )
+        return self._client
 
     async def close(self):
         """关闭网络客户端"""
-        await self.client.close()
+        if self._client is not None and not self._client.closed:
+            await self._client.close()
+        self._client = None
 
     def _writable_cookiefile(self, cookiefile: Path | None) -> Path | None:
         """返回可写的 cookie 文件路径。
@@ -427,6 +441,17 @@ class Downloader:
                     await sleep(1 + attempt)
                     continue
                 logger.exception(f"下载失败 | url: {url}, file_path: {file_path}")
+                raise DownloadException("媒体下载失败") from exc
+            except RuntimeError as exc:
+                # aiohttp 会话被关闭（插件重载竞态）时重建会话重试一次
+                await safe_unlink(file_path)
+                if "Session is closed" in str(exc) and attempt < retries:
+                    logger.warning(
+                        f"[下载] 会话已关闭，重建后重试 {file_name} "
+                        f"({attempt + 1}/{retries})"
+                    )
+                    self._client = None
+                    continue
                 raise DownloadException("媒体下载失败") from exc
         raise DownloadException("媒体下载失败")
 

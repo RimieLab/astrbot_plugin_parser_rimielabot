@@ -1,5 +1,11 @@
 # 更新日志
 
+## v1.6.3-beta25
+
+- 修复下载中断导致整个群消息处理异常的问题：
+  下载失败时抛出 `DownloadException` 而不是 `FileNotFoundError` / `RuntimeError`
+- 流式下载的 aiohttp 会话改为惰性创建，插件重载后自动重建，避免“Session is closed”
+
 ## v1.6.3-beta24
 
 - 修复预览卡片发送成功、视频发送失败时仍被标记为“已发送”的问题
